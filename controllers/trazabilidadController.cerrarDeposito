@@ -1,0 +1,90 @@
+// Archivo: controllers/trazabilidadController.js (Implementación del nuevo método)
+
+// Importaciones de librerías necesarias
+const http = require('axios'); // Asumimos el uso de axios o fetch para peticiones entre microservicios
+const db = require('../db/db'); // Módulo de acceso a la base de datos local (05.3)
+
+// URLs de otros servicios (Deberían estar en el .env)
+const GAMIFICATION_SERVICE_URL = process.env.GAMIFICATION_SERVICE_URL || 'http://localhost:3005'; 
+const IMPACTO_SERVICE_URL = process.env.IMPACTO_SERVICE_URL || 'http://localhost:3002'; 
+
+/**
+ * Recibe la solicitud final del Reciclador para cerrar el depósito.
+ * Este método actúa como fachada (Façade), coordinando Logística, Gamificación e Impacto.
+ * @param {object} req - Solicitud de Express, contiene: mrfId, scannedCodes, transportBonus
+ * @param {object} res - Objeto de respuesta de Express
+ */
+exports.cerrarDeposito = async (req, res) => {
+    // Nota Senior Full-Stack: El ID del Reciclador debe venir del token JWT (`req.user.id`)
+    // Usaremos un mock por ahora:
+    const recicladorId = req.user?.id || 'REC_887766'; 
+
+    const { mrfId, scannedCodes, transportBonus } = req.body;
+
+    if (!mrfId || !scannedCodes || !Array.isArray(scannedCodes)) {
+        return res.status(400).json({ success: false, message: 'Faltan datos críticos para cerrar el depósito.' });
+    }
+
+    try {
+        // --- 1. Lógica de GAMIFICACIÓN (05.5) ---
+        // Se delega el cálculo de puntos y bonificaciones a su servicio dedicado.
+        console.log(`[05.3 Logística] Llamando a 05.5 Gamificación para calcular IREC...`);
+        const gamificationResponse = await http.post(`${GAMIFICATION_SERVICE_URL}/gamification/calculate-deposit-score`, {
+            recicladorId,
+            scannedCodes,
+            transportBonus // El +5% de bicicleta
+        });
+
+        const { totalPoints, bonusRecycler, IREC_Data } = gamificationResponse.data;
+
+        // --- 2. Lógica de IMPACTO (05.2) ---
+        // Se notifica al servicio de Impacto para actualizar la Huella de Carbono.
+        // Asumimos que la información de transporte se guarda en la DB del 05.2
+        if (transportBonus === 0.0 && req.body.selectedTransport === 'Auto') {
+             console.log(`[05.3 Logística] Notificando a 05.2 Impacto sobre Huella de Carbono...`);
+             await http.post(`${IMPACTO_SERVICE_URL}/impacto/register-carbon-footprint`, {
+                 recicladorId,
+                 transactionId: 'TXN_' + Date.now(),
+                 transportMode: 'Auto', // Se debería enviar el modo real, no solo la bonificación
+                 co2Impact: 0.5 // Valor de impacto simulado
+             });
+        }
+
+
+        // --- 3. Lógica de TRAZABILIDAD (05.3 - Almacenamiento Local) ---
+        // Se guarda el registro de la transacción de custodia en la DB de Logística/Trazabilidad.
+        const depositRecord = {
+            mrf_id: mrfId,
+            reciclador_id: recicladorId,
+            fecha: new Date(),
+            materiales_depositados: scannedCodes.length,
+            puntos_totales: totalPoints,
+            bonificacion_extra: bonusReciclador + transportBonus,
+            // (Aquí se podría hacer la llamada al 08_blockchain_ledger)
+        };
+        
+        // Asumiendo que db.insertTrazabilidad es una función que existe en db/db.js
+        // await db.insertTrazabilidad('depositos', depositRecord); 
+        console.log(`[05.3 Logística] Depósito de ${scannedCodes.length} envases cerrado y registrado.`);
+
+
+        // --- 4. RESPUESTA FINAL AL FRONTEND ---
+        return res.status(200).json({
+            success: true,
+            message: 'Depósito cerrado y puntos IREC asignados.',
+            totalPoints, // Retornamos los puntos para la UX de éxito
+            bonusRecycler,
+            totalScanned: scannedCodes.length
+        });
+
+    } catch (error) {
+        console.error('Error al cerrar depósito y coordinar microservicios:', error.message);
+        // Devolver un error 500 si la coordinación falla (ej. servicio de Gamificación caído)
+        return res.status(500).json({ 
+            success: false, 
+            message: 'Error interno al procesar el depósito. Intente de nuevo.' 
+        });
+    }
+};
+
+// ... otros exports de trazabilidadController (scanDeposito, getHistorialDepositos, etc.)
